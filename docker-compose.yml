@@ -14,7 +14,11 @@ services:
       ACCEPT_EULA: "Y"
       MSSQL_PID: Express
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Đặt MSSQL_SA_PASSWORD trong .env}
+      # SQL Server tự giữ RAM tới mức này; VPS chạy chung dịch vụ khác thì để thấp
+      MSSQL_MEMORY_LIMIT_MB: ${MSSQL_MEMORY_LIMIT_MB:-1536}
       TZ: Asia/Ho_Chi_Minh
+    # Trần cứng của container (SQL Server không khởi động nếu dưới 2 GB)
+    mem_limit: 2g
     volumes:
       - mssql-data:/var/opt/mssql
     healthcheck:
@@ -54,6 +58,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - uploads:/app/wwwroot/uploads
+    mem_limit: 768m
     # Chỉ mở cho máy VPS (reverse proxy); không mở thẳng ra Internet
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"

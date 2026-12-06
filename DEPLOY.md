@@ -1,7 +1,7 @@
 # Deploy StayMaster (backend + frontend)
 
 Có hai cách: **Docker trên VPS** (mục D, gọn nhất: SQL Server + API + HTTPS trong một lệnh) hoặc host .NET có sẵn
-như somee.com (mục 1–3). Frontend luôn deploy lên Vercel (mục 4). Làm mục 0 trước trong cả hai cách.
+như somee.com (mục 1–3). Frontend lên Vercel (mục 4) hoặc chạy Docker trên cùng VPS (cuối mục D). Làm mục 0 trước.
 
 ## 0. Việc bắt buộc trước khi deploy
 
@@ -63,6 +63,18 @@ cũng đăng nhập được, nên chỉ dùng để demo.
 
 Sau khi API chạy: đặt `NEXT_PUBLIC_API_URL=https://<API_DOMAIN>/api` trên Vercel (mục 4) và khai báo webhook SePay là
 `https://<API_DOMAIN>/api/payment/sepay-webhook`.
+
+**Frontend cũng chạy trên VPS (thay cho Vercel):** repo frontend có `Dockerfile` và `docker-compose.yml`.
+
+```bash
+git clone https://github.com/longdevbf/staymaster-frontend.git && cd staymaster-frontend
+cp .env.example .env    # NEXT_PUBLIC_API_URL=https://<API_DOMAIN>/api, WEB_PORT=<cổng trống>, bỏ trống NEXT_PUBLIC_DEV_TOKEN
+docker compose up -d --build
+```
+
+Biến `NEXT_PUBLIC_*` được gắn lúc build, đổi thì chạy lại `--build`. Cho nginx chuyển domain frontend về
+`127.0.0.1:${WEB_PORT}` (như khối nginx ở trên, bỏ `client_max_body_size`). Ở `.env` của backend đặt `App__FrontendUrl` và
+`App__CorsOrigins__0` là `https://<domain frontend>`.
 
 ## 1. Cấu hình backend trên server
 
