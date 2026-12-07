@@ -22,6 +22,11 @@ public class StatisticsController : ControllerBase
         _recommendations = recommendations;
     }
 
+    /// <summary>Đơn đã nhận tiền: đã xác nhận, đang ở hoặc đã trả phòng (SQL Server so sánh không phân biệt hoa thường).</summary>
+    private static readonly System.Linq.Expressions.Expression<Func<Models.Booking, bool>> PaidBooking = b =>
+        b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn || b.Status == "checked-in" ||
+        b.Status == BookingStatus.Completed;
+
     /// <summary>
     /// API 1.1: Tính tổng doanh thu (revenue) của toàn bộ hệ thống
     /// </summary>
@@ -30,7 +35,7 @@ public class StatisticsController : ControllerBase
     public async Task<ActionResult<RevenueResponse>> GetTotalSystemRevenue()
     {
         var total = await _context.Bookings
-            .Where(b => b.Status != "Hủy" && b.Status != "Cancelled")
+            .Where(PaidBooking)
             .SumAsync(b => (decimal?)b.TotalPrice) ?? 0;
 
         return Ok(new RevenueResponse { TotalRevenue = total });
@@ -44,7 +49,8 @@ public class StatisticsController : ControllerBase
     public async Task<ActionResult<RevenueResponse>> GetPropertyRevenue(int propertyId)
     {
         var total = await _context.Bookings
-            .Where(b => b.Status != "Hủy" && b.Status != "Cancelled" && b.Room.PropertyId == propertyId)
+            .Where(PaidBooking)
+            .Where(b => b.Room.PropertyId == propertyId)
             .SumAsync(b => (decimal?)b.TotalPrice) ?? 0;
 
         return Ok(new RevenueResponse { TotalRevenue = total });
@@ -145,7 +151,8 @@ public class StatisticsController : ControllerBase
             })
             .ToListAsync();
 
-        var active = bookings.Where(b => !BookingStatus.Is(b.Status, BookingStatus.Cancelled)).ToList();
+        // Doanh thu chỉ tính đơn đã nhận tiền (đơn chờ thanh toán có thể tự huỷ sau 30 phút)
+        var active = bookings.Where(b => BookingStatus.IsPaid(b.Status)).ToList();
 
         var monthly = Enumerable.Range(0, months)
             .Select(i => from.AddMonths(i))
@@ -198,7 +205,7 @@ public class StatisticsController : ControllerBase
         }
 
         var partner = await _context.Partners.FirstOrDefaultAsync(p => p.UserId == userId);
-        if (partner == null) return NotFound("Partner not found");
+        if (partner == null) return NotFound(new { message = "Không tìm thấy hồ sơ chủ nhà" });
 
         var partnerId = partner.Id;
 

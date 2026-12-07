@@ -33,6 +33,8 @@ public class AuthController : ControllerBase
         try {
             var result = await _authService.RegisterCustomerAsync(req);
             return Ok(result);
+        } catch (ArgumentException ex) {
+            return BadRequest(new { message = ex.Message });
         } catch (Exception ex) {
             return Conflict(new { message = ex.Message });
         }
@@ -48,6 +50,8 @@ public class AuthController : ControllerBase
         try {
             var result = await _authService.RegisterPartnerAsync(req);
             return Ok(result);
+        } catch (ArgumentException ex) {
+            return BadRequest(new { message = ex.Message });
         } catch (Exception ex) {
             // AuthService hiện tại ném Exception cho trường hợp conflict (Email/Phone tồn tại)
             return Conflict(new { message = ex.Message });

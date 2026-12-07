@@ -26,4 +26,7 @@ public static class BookingStatus
     };
 
     public static bool Is(string? status, string expected) => Normalize(status) == expected;
+
+    /// <summary>Đơn đã nhận tiền (xác nhận chỉ qua thanh toán SePay): confirmed, checked_in, completed.</summary>
+    public static bool IsPaid(string? status) => Normalize(status) is Confirmed or CheckedIn or Completed;
 }

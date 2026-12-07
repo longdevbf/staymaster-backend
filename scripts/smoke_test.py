@@ -136,7 +136,12 @@ def main():
     check("isApproved unchanged after partner update", upd.get("isApproved") is False, upd)
     expect("unapproved room not bookable", api, "POST", "/bookings", {400}, cust_token,
            {"roomId": room_id, "checkIn": d1, "checkOut": d2, "guestCount": 1, "isDeposit": False})
+    expect("guest cannot open unapproved room", api, "GET", f"/rooms/{room_id}", {404})
+    expect("other customer cannot open unapproved room", api, "GET", f"/rooms/{room_id}", {404}, other_token)
+    expect("owner can preview unapproved room", api, "GET", f"/rooms/{room_id}", {200}, partner_token)
+    expect("admin can open unapproved room", api, "GET", f"/rooms/{room_id}", {200}, admin_token)
     expect("admin approves", api, "PUT", f"/rooms/{room_id}/approve", {200}, admin_token)
+    expect("guest can open approved room", api, "GET", f"/rooms/{room_id}", {200})
 
     print("== Booking flow")
     status, bk = expect("customer books", api, "POST", "/bookings", {200}, cust_token,
@@ -228,6 +233,26 @@ def main():
         status, _ = call(api, "POST", "/auth/login", body={"email": variant, "password": creds["password"]})
         check(f"login with phone '{variant}' [{status}]", status == 200, status)
     expect("wrong password refused", api, "POST", "/auth/login", {401}, body={"email": local, "password": "nope123"})
+    tag = uuid.uuid4().hex[:6]
+    status, dup = call(api, "POST", "/auth/register/customer", body={
+        "fullName": "Dup phone", "email": f"smoke-dup-{tag}@example.test", "phone": "+84 " + local[1:4] + "." + local[4:], "password": "Smoke123!"})
+    check(f"same phone in another format refused [{status}]", status == 409 and "đã được sử dụng" in (dup or {}).get("message", ""), dup)
+    status, bad = call(api, "POST", "/auth/register/customer", body={
+        "fullName": "Bad phone", "email": f"smoke-bad-{tag}@example.test", "phone": "abc", "password": "Smoke123!"})
+    check(f"letters as phone refused [{status}]", status == 400 and "không hợp lệ" in (bad or {}).get("message", ""), bad)
+    status, short = call(api, "POST", "/auth/register/customer", body={
+        "fullName": "Short pw", "email": f"smoke-short-{tag}@example.test", "phone": "09" + str(uuid.uuid4().int)[:8], "password": "123"})
+    check(f"short password: Vietnamese message [{status}]", status == 400 and (short or {}).get("message") == "Mật khẩu phải có ít nhất 6 ký tự", short)
+    status, bad = call(api, "POST", "/auth/register/customer", body={
+        "fullName": "Bad mail", "email": "not-an-email", "phone": "09" + str(uuid.uuid4().int)[:8], "password": "Smoke123!"})
+    check(f"bad email: Vietnamese message [{status}]", status == 400 and (bad or {}).get("message") == "Email không hợp lệ", bad)
+    status, bad = call(api, "PUT", "/users/profile", cust_token, {"fullName": "Smoke", "phone": "abc"})
+    check(f"profile refuses letters as phone [{status}]", status == 400 and "không hợp lệ" in (bad or {}).get("message", ""), bad)
+    status, bad = call(api, "PUT", "/users/profile", cust_token, {"fullName": "Smoke", "phone": "+84" + local[1:]})
+    check(f"profile refuses another user's phone [{status}]", status == 400 and "đã được sử dụng" in (bad or {}).get("message", ""), bad)
+    new_phone = "09" + str(uuid.uuid4().int)[:8]
+    status, prof = call(api, "PUT", "/users/profile", cust_token, {"fullName": "Smoke", "phone": new_phone[:4] + " " + new_phone[4:7] + " " + new_phone[7:]})
+    check(f"profile phone saved normalized [{status}]", status == 200 and (prof or {}).get("phone") == new_phone, prof)
 
     print("== Forgot / reset password")
     msg_known = call(api, "POST", "/auth/forgot-password", body={"email": creds["email"]})
@@ -327,6 +352,11 @@ def main():
             if a.api_log:
                 time.sleep(1)
                 check("answer e-mailed to customer", "Phản hồi cho câu hỏi" in open(a.api_log, encoding="utf-8", errors="replace").read(), "no email in log")
+        status, r = expect("host question without a room", api, "POST", "/chat", {200}, other_token,
+                           {"messages": [{"role": "user", "content": "Cho mình hỏi chủ nhà có cho mang chó theo không?"}]})
+        check("no room in context: goes to support, not a random host",
+              r.get("forwarded") and r.get("intent") == "forward_admin" and r.get("conversationWith") == "support"
+              and "chủ nhà sẽ trả lời" not in r.get("reply", ""), r)
         status, r = expect("complaint goes to admin", api, "POST", "/chat", {200}, cust_token,
                            {"messages": [{"role": "user", "content": "Tôi muốn khiếu nại và yêu cầu hoàn tiền"}]})
         check("complaint forwarded to admin", r.get("forwarded") and r.get("intent") == "forward_admin", r)

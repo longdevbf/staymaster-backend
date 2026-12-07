@@ -44,11 +44,12 @@ public class AuthService : IAuthService
 
     public async Task<AuthResponse?> RegisterCustomerAsync(RegisterCustomerRequest req)
     {
+        req.Phone = Phone.Normalize(req.Phone) ?? throw new ArgumentException(Phone.InvalidMessage);
         if (await _db.Users.AnyAsync(u => u.Email == req.Email))
             throw new Exception("Email đã được sử dụng bởi một tài khoản khác.");
-        
-        if (await _db.Users.AnyAsync(u => u.Phone == req.Phone))
-            throw new Exception("Số điện thoại đã được sử dụng bởi một tài khoản khác.");
+
+        if (await _db.Users.WithPhone(req.Phone).AnyAsync())
+            throw new Exception(Phone.TakenMessage);
 
         var user = new User
         {
@@ -59,7 +60,8 @@ public class AuthService : IAuthService
             Password = BCrypt.Net.BCrypt.HashPassword(req.Password),
             Cccd = req.Cccd,
             Status = "active",
-            CreatedAt = DateTime.Now
+            CreatedAt = DateTime.Now,
+            LastActive = DateTime.Now, // đăng ký xong là đã đăng nhập
         };
 
         _db.Users.Add(user);
@@ -74,13 +76,14 @@ public class AuthService : IAuthService
     public async Task<AuthResponse?> RegisterPartnerAsync(RegisterPartnerRequest req)
     {
         // Kiểm tra Email hoặc Số điện thoại đã tồn tại chưa
+        req.Phone = Phone.Normalize(req.Phone) ?? throw new ArgumentException(Phone.InvalidMessage);
         if (await _db.Users.AnyAsync(u => u.Email == req.Email))
         {
             throw new Exception("Email đã được sử dụng bởi một tài khoản khác.");
         }
-        if (await _db.Users.AnyAsync(u => u.Phone == req.Phone))
+        if (await _db.Users.WithPhone(req.Phone).AnyAsync())
         {
-            throw new Exception("Số điện thoại đã được sử dụng bởi một tài khoản khác.");
+            throw new Exception(Phone.TakenMessage);
         }
 
         using var transaction = await _db.Database.BeginTransactionAsync();
@@ -94,7 +97,8 @@ public class AuthService : IAuthService
                 Username = req.Email, // Email làm username mặc định (Phải có vì là Unique)
                 Password = BCrypt.Net.BCrypt.HashPassword(req.Password),
                 Status = "active",
-                CreatedAt = DateTime.Now
+                CreatedAt = DateTime.Now,
+                LastActive = DateTime.Now, // đăng ký xong là đã đăng nhập
             };
 
             _db.Users.Add(user);
@@ -112,7 +116,7 @@ public class AuthService : IAuthService
                 BusinessName = req.FullName,
                 BusinessType = "Cá nhân",
                 Status = "active",
-                CreatedAt = DateTime.Now
+                CreatedAt = DateTime.Now,
             };
             _db.Partners.Add(partner);
             await _db.SaveChangesAsync();
@@ -132,7 +136,7 @@ public class AuthService : IAuthService
                 DefaultCheckInTime = new TimeSpan(14, 0, 0), // 14:00
                 DefaultCheckOutTime = new TimeSpan(12, 0, 0), // 12:00
                 Status = "active",
-                CreatedAt = DateTime.Now
+                CreatedAt = DateTime.Now,
             };
 
             _db.Properties.Add(property);
@@ -162,8 +166,7 @@ public class AuthService : IAuthService
         }
         else
         {
-            var phones = PhoneVariants(identifier);
-            user = phones.Count == 0 ? null : await users.FirstOrDefaultAsync(u => u.Phone != null && phones.Contains(u.Phone));
+            user = Phone.Variants(identifier).Count == 0 ? null : await users.WithPhone(identifier).FirstOrDefaultAsync();
         }
 
         if (user is null || !BCrypt.Net.BCrypt.Verify(req.Password, user.Password))
@@ -219,7 +222,7 @@ public class AuthService : IAuthService
                 Username = email,
                 Password = BCrypt.Net.BCrypt.HashPassword(password),
                 Status = "active",
-                CreatedAt = DateTime.Now
+                CreatedAt = DateTime.Now,
             };
 
             _db.Users.Add(adminUser);
@@ -288,16 +291,6 @@ public class AuthService : IAuthService
     // ── Helpers ───────────────────────────────────────────────
     private static string HashToken(string token) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
-
-    /// <summary>"0912 345 678", "+84912345678", "84912345678" đều khớp với số lưu dạng "0912345678" hoặc "+84...".</summary>
-    public static List<string> PhoneVariants(string input)
-    {
-        var digits = new string(input.Where(char.IsDigit).ToArray());
-        if (digits.Length < 8) return new List<string>();
-        var local = digits.StartsWith("84") && digits.Length >= 11 ? "0" + digits[2..] : digits;
-        var national = local.StartsWith('0') ? local[1..] : local;
-        return new List<string> { local, "+84" + national, "84" + national, input.Trim() }.Distinct().ToList();
-    }
 
     // ── Private helpers ───────────────────────────────────────
     private async Task AssignRoleAsync(int userId, string roleName)

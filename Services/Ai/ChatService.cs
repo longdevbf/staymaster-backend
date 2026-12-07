@@ -188,8 +188,9 @@ public class ChatService : IChatService
             var chosen = candidates.Select(id => target.FirstOrDefault(t => t.Id == id)).FirstOrDefault(t => t is not null);
             if (chosen is null)
             {
-                // Không rõ hỏi phòng nào: chuyển Admin thay vì đoán chủ nhà
+                // Không rõ hỏi phòng nào: chuyển Admin thay vì đoán chủ nhà (câu trả lời của mô hình đang nói "chủ nhà" nên thay luôn)
                 reply.Intent = "forward_admin";
+                reply.Reply = "Mình chưa rõ bạn hỏi về phòng nào nên đã chuyển câu hỏi cho bộ phận hỗ trợ StayMaster, họ sẽ trả lời bạn ngay trong khung chat này và bạn sẽ nhận thông báo khi có trả lời.";
             }
             else
             {

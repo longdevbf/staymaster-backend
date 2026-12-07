@@ -48,8 +48,10 @@ public class SystemSettingsService : ISystemSettings
         ServiceFeeRate: 0.10m,
         TaxRate: 0.05m,
         PaymentHoldMinutes: _config.GetValue("Booking:PaymentHoldMinutes", 30),
-        SupportEmail: _config["App:SupportEmail"] ?? "support@staymaster.vn",
-        SupportPhone: _config["App:SupportPhone"] ?? "1900 0000");
+        SupportEmail: NonEmpty(_config["App:SupportEmail"]) ?? "support@staymaster.vn",
+        SupportPhone: NonEmpty(_config["App:SupportPhone"]) ?? "1900 0000");
+
+    private static string? NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     public async Task<SystemSettingsSnapshot> GetAsync()
     {

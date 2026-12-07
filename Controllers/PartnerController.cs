@@ -30,7 +30,7 @@ public class PartnerController : ControllerBase
         var partner = await _context.Partners
             .FirstOrDefaultAsync(p => p.UserId == userId.Value);
 
-        if (partner == null) return NotFound("Partner not found");
+        if (partner == null) return NotFound(new { message = "Không tìm thấy hồ sơ chủ nhà" });
 
         return Ok(partner);
     }
@@ -44,7 +44,7 @@ public class PartnerController : ControllerBase
         var partner = await _context.Partners
             .FirstOrDefaultAsync(p => p.UserId == userId.Value);
 
-        if (partner == null) return NotFound("Partner not found");
+        if (partner == null) return NotFound(new { message = "Không tìm thấy hồ sơ chủ nhà" });
 
         partner.BusinessName = dto.BusinessName;
         partner.BusinessType = dto.BusinessType;
@@ -92,20 +92,20 @@ public class PartnerController : ControllerBase
         if (existing != null)
         {
             existing.BankName = dto.BankName;
-            existing.AccountHolder = dto.AccountHolder;
+            existing.AccountHolder = HolderName(dto.AccountHolder);
             existing.IsPrimary = dto.IsPrimary;
             existing.UpdatedAt = DateTime.Now;
         }
         else
         {
-            if (count >= 3) return BadRequest("Tối đa chỉ được lưu 3 tài khoản ngân hàng.");
+            if (count >= 3) return BadRequest(new { message = "Tối đa chỉ được lưu 3 tài khoản ngân hàng." });
             
             var newAccount = new PartnerBankAccount
             {
                 PartnerId = partner.Id,
                 BankName = dto.BankName,
                 AccountNumber = dto.AccountNumber,
-                AccountHolder = dto.AccountHolder,
+                AccountHolder = HolderName(dto.AccountHolder),
                 IsPrimary = dto.IsPrimary,
                 CreatedAt = DateTime.Now
             };
@@ -149,4 +149,8 @@ public class PartnerController : ControllerBase
         var claim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         return int.TryParse(claim, out var id) ? id : null;
     }
+
+    /// <summary>Tên chủ tài khoản như trên thẻ ngân hàng: không dấu, chữ hoa ("Nguyễn Thu Hà" → "NGUYEN THU HA").</summary>
+    private static string HolderName(string? name) =>
+        string.Join(' ', HotelManagement.API.Services.RecommendationService.Normalize(name).Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
 }

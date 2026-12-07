@@ -133,12 +133,14 @@ public class AdminController : ControllerBase
         {
             var s = search.Trim();
             var id = s.TrimStart('#', 'B', 'K', 'b', 'k');
+            // Không phân biệt dấu: "nguyen van an" tìm được "Nguyễn Văn An"
+            var plain = RecommendationService.Normalize(s);
+            var digits = new string(s.Where(char.IsDigit).ToArray());
+            bool Has(string? text) => RecommendationService.Normalize(text).Contains(plain);
             q = q.Where(b => b.Id.ToString() == id ||
-                             b.UserName.Contains(s, StringComparison.OrdinalIgnoreCase) ||
-                             (b.UserEmail ?? "").Contains(s, StringComparison.OrdinalIgnoreCase) ||
+                             Has(b.UserName) || Has(b.UserEmail) || Has(b.RoomName) || Has(b.PropertyName) ||
                              (b.UserPhone ?? "").Contains(s) ||
-                             b.RoomName.Contains(s, StringComparison.OrdinalIgnoreCase) ||
-                             (b.PropertyName ?? "").Contains(s, StringComparison.OrdinalIgnoreCase));
+                             (digits.Length >= 4 && new string((b.UserPhone ?? "").Where(char.IsDigit).ToArray()).Contains(digits)));
         }
         var list = q.ToList();
         var counts = all.GroupBy(b => b.Status ?? "pending").ToDictionary(g => g.Key, g => g.Count());

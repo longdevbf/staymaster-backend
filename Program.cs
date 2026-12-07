@@ -65,14 +65,26 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 var userId = ctx.Principal?.GetUserId();
                 if (userId is null) return;
                 var cache = ctx.HttpContext.RequestServices.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>();
-                var locked = await cache.GetOrCreateAsync($"user-locked:{userId}", async entry =>
+                var locked = await cache.GetOrCreateAsync(UserStatus.LockCacheKey(userId.Value), async entry =>
                 {
                     entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30);
                     var db = ctx.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
                     var status = await db.Users.Where(u => u.Id == userId).Select(u => u.Status).FirstOrDefaultAsync();
                     return UserStatus.IsLocked(status);
                 });
-                if (locked) ctx.Fail("Tài khoản đã bị khoá");
+                if (locked)
+                {
+                    ctx.HttpContext.Items["account-locked"] = true;
+                    ctx.Fail("Tài khoản đã bị khoá");
+                }
+            },
+            // Token của tài khoản bị khoá: trả 401 kèm lý do để giao diện đăng xuất và báo đúng
+            OnChallenge = async ctx =>
+            {
+                if (!ctx.HttpContext.Items.ContainsKey("account-locked")) return;
+                ctx.HandleResponse();
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await ctx.Response.WriteAsJsonAsync(new { message = "Tài khoản của bạn đã bị khoá.", code = "account_locked" });
             },
         };
     });
@@ -147,6 +159,19 @@ builder.Services.AddControllers()
     {
         options.JsonSerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
         options.JsonSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
+    })
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        // Dữ liệu gửi lên không hợp lệ: trả thêm "message" (lỗi đầu tiên) để giao diện hiện đúng câu thay vì "Bad Request"
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var errors = context.ModelState
+                .Where(e => e.Value is { Errors.Count: > 0 })
+                .ToDictionary(e => e.Key, e => e.Value!.Errors
+                    .Select(x => string.IsNullOrEmpty(x.ErrorMessage) ? "Giá trị không hợp lệ" : x.ErrorMessage).ToArray());
+            var message = errors.Values.SelectMany(v => v).FirstOrDefault() ?? "Dữ liệu chưa hợp lệ";
+            return new Microsoft.AspNetCore.Mvc.BadRequestObjectResult(new { message, errors });
+        };
     });
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>

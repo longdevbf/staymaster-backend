@@ -19,7 +19,7 @@ public class UserProfileResponse
 
 public class UpdateProfileRequest
 {
-    [Required]
+    [Required(ErrorMessage = "Vui lòng nhập họ tên")]
     public string FullName { get; set; } = string.Empty;
     public string? Phone { get; set; }
     public string? Cccd { get; set; }

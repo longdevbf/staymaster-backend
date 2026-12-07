@@ -30,13 +30,22 @@ public class OfflineChatModel : IChatModel
         }
         else if (Regex.IsMatch(question, @"(chu nha|hoi chu|thu cung|(mang|nuoi|cho) (cho|meo)|nhan phong som|tra phong muon|hoa don cong ty|dau (o to|xe)|cho dau)"))
         {
-            intent = "forward_partner";
-            forwardRoomId = contextRoomId ?? catalog.FirstOrDefault()?.Id;
-            reply = "Câu hỏi này chủ nhà sẽ trả lời chính xác nhất. Mình đã chuyển tới chủ nhà, chủ nhà sẽ trả lời bạn ngay trong khung chat này, bạn nhận thông báo khi có trả lời.";
+            if (contextRoomId is not null)
+            {
+                intent = "forward_partner";
+                forwardRoomId = contextRoomId;
+                reply = "Câu hỏi này chủ nhà sẽ trả lời chính xác nhất. Mình đã chuyển tới chủ nhà, chủ nhà sẽ trả lời bạn ngay trong khung chat này, bạn nhận thông báo khi có trả lời.";
+            }
+            else
+            {
+                // Không biết khách hỏi phòng nào: không đoán chủ nhà, chuyển bộ phận hỗ trợ
+                intent = "forward_admin";
+                reply = "Mình chưa rõ bạn hỏi về phòng nào nên đã chuyển câu hỏi cho bộ phận hỗ trợ StayMaster, họ sẽ trả lời bạn ngay trong khung chat này. Lần sau bạn có thể mở trang phòng rồi hỏi để câu hỏi tới thẳng chủ nhà.";
+            }
         }
         else if (Regex.IsMatch(question, @"(huy|hoan coc)"))
         {
-            reply = "Bạn có thể tự huỷ đơn khi đơn còn ở trạng thái \"Chờ duyệt\" trong mục Đơn đặt phòng của tôi. Đơn đã xác nhận thì cần liên hệ chủ nhà.";
+            reply = "Bạn có thể tự huỷ đơn khi đơn còn ở trạng thái \"Chờ thanh toán\" trong mục Đơn đặt phòng của tôi. Đơn đã xác nhận thì cần liên hệ chủ nhà.";
         }
         else if (Regex.IsMatch(question, @"(thanh toan|chuyen khoan|qr)"))
         {

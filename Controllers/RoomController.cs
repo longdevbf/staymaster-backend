@@ -83,9 +83,25 @@ public class RoomController : ControllerBase
     public async Task<IActionResult> GetRoom(int id)
     {
         var room = await _roomService.GetRoomByIdAsync(id);
-        if (room is null) return NotFound(new { message = "Không tìm thấy phòng" });
+        if (room is null || !await CanViewRoomAsync(room)) return NotFound(new { message = "Không tìm thấy phòng" });
 
         return Ok(room);
+    }
+
+    /// <summary>
+    /// Phòng chưa duyệt, bị từ chối, đang ẩn hoặc đã xoá chỉ hiện cho Admin, chủ phòng
+    /// và khách đã có đơn ở phòng đó (để xem lại đơn / thanh toán); người khác nhận 404.
+    /// </summary>
+    private async Task<bool> CanViewRoomAsync(RoomResponse room)
+    {
+        var isPublic = room.IsApproved == true && room.Status is not ("rejected" or "deleted" or "hidden");
+        if (isPublic || User.IsAdmin()) return true;
+
+        var userId = User.GetUserId();
+        if (userId is null) return false;
+        if (User.IsPartner() && await _db.Properties.AnyAsync(p => p.Id == room.PropertyId && p.Partner != null && p.Partner.UserId == userId.Value))
+            return true;
+        return room.Status != "deleted" && await _db.Bookings.AnyAsync(b => b.RoomId == room.Id && b.UserId == userId.Value);
     }
 
     // POST /api/rooms  (Đối tác: phòng thuộc cơ sở của mình, chờ admin duyệt; Admin: chỉ định PropertyId)

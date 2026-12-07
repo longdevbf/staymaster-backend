@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Caching.Memory;
 using System.Security.Claims;
 using HotelManagement.API.Common;
 using HotelManagement.API.DTOs.User;
@@ -14,12 +15,14 @@ public class UserController : ControllerBase
     private readonly IUserService _userService;
     private readonly IAuditService _audit;
     private readonly IInAppNotifier _inApp;
+    private readonly IMemoryCache _cache;
 
-    public UserController(IUserService userService, IAuditService audit, IInAppNotifier inApp)
+    public UserController(IUserService userService, IAuditService audit, IInAppNotifier inApp, IMemoryCache cache)
     {
         _userService = userService;
         _audit = audit;
         _inApp = inApp;
+        _cache = cache;
     }
 
     [HttpGet]
@@ -55,7 +58,8 @@ public class UserController : ControllerBase
         if (!int.TryParse(userIdString, out int userId))
             return Unauthorized();
 
-        var updatedProfile = await _userService.UpdateProfileAsync(userId, req);
+        var (updatedProfile, error) = await _userService.UpdateProfileAsync(userId, req);
+        if (error is not null) return BadRequest(new { message = error });
         if (updatedProfile == null) return NotFound(new { message = "Người dùng không tồn tại" });
 
         return Ok(updatedProfile);
@@ -74,6 +78,7 @@ public class UserController : ControllerBase
             return BadRequest(new { message = "Không thể khoá tài khoản quản trị viên" });
 
         await _userService.SetStatusAsync(id, UserStatus.Locked);
+        _cache.Remove(UserStatus.LockCacheKey(id));
         await _audit.LogAsync("USER_LOCK", "nguoi_dung", id, new { status = target.Status },
             new { status = UserStatus.Locked, reason = req?.Reason });
         return Ok(new { message = $"Đã khoá tài khoản {target.FullName}" });
@@ -87,6 +92,7 @@ public class UserController : ControllerBase
         var target = await _userService.GetUserProfileAsync(id);
         if (target is null) return NotFound(new { message = "Người dùng không tồn tại" });
         await _userService.SetStatusAsync(id, UserStatus.Active);
+        _cache.Remove(UserStatus.LockCacheKey(id)); // Program.cs nhớ trạng thái khoá 30 giây: xoá để mở khoá có hiệu lực ngay
         await _audit.LogAsync("USER_UNLOCK", "nguoi_dung", id, new { status = target.Status }, new { status = UserStatus.Active });
         return Ok(new { message = $"Đã mở khoá tài khoản {target.FullName}" });
     }

@@ -10,7 +10,7 @@ public interface IUserService
 {
     Task<List<UserProfileResponse>> GetAllUsersAsync();
     Task<UserProfileResponse?> GetUserProfileAsync(int userId);
-    Task<UserProfileResponse?> UpdateProfileAsync(int userId, UpdateProfileRequest req);
+    Task<(UserProfileResponse? profile, string? error)> UpdateProfileAsync(int userId, UpdateProfileRequest req);
     Task<bool> DeleteUserAsync(int id);
     Task<bool> SetStatusAsync(int id, string status);
     /// <summary>Đặt mật khẩu tạm ngẫu nhiên, trả về mật khẩu đó (chỉ hiện một lần cho admin). Null nếu không có user.</summary>
@@ -71,17 +71,27 @@ public class UserService : IUserService
         return MapToResponse(user);
     }
 
-    public async Task<UserProfileResponse?> UpdateProfileAsync(int userId, UpdateProfileRequest req)
+    public async Task<(UserProfileResponse? profile, string? error)> UpdateProfileAsync(int userId, UpdateProfileRequest req)
     {
         var user = await _db.Users
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
             .FirstOrDefaultAsync(u => u.Id == userId);
 
-        if (user is null) return null;
+        if (user is null) return (null, null);
+
+        string? phone = null;
+        if (!string.IsNullOrWhiteSpace(req.Phone))
+        {
+            phone = Phone.Normalize(req.Phone);
+            if (phone is null) return (null, Phone.InvalidMessage);
+            // Số không đổi thì không chặn (dữ liệu cũ có thể đã trùng từ trước, không để khách kẹt khi sửa tên)
+            if (phone != Phone.Normalize(user.Phone) && await _db.Users.Where(u => u.Id != userId).WithPhone(phone).AnyAsync())
+                return (null, Phone.TakenMessage);
+        }
 
         user.FullName = req.FullName;
-        user.Phone = req.Phone;
+        user.Phone = phone;
         user.Cccd = req.Cccd;
         user.Address = req.Address;
         user.Avatar = req.Avatar;
@@ -89,7 +99,7 @@ public class UserService : IUserService
 
         await _db.SaveChangesAsync();
 
-        return MapToResponse(user);
+        return (MapToResponse(user), null);
     }
 
     public async Task<bool> DeleteUserAsync(int id)

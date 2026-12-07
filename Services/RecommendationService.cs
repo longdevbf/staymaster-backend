@@ -33,6 +33,7 @@ public class RecommendationService : IRecommendationService
     private static readonly Weights WithoutLocation = new(0.00, 0.45, 0.35, 0.20);
     private const double NeutralRating = 0.5;
     private const double DistanceHalfScoreKm = 50;
+    private const double NearbyKm = 50;
 
     private readonly AppDbContext _db;
     public RecommendationService(AppDbContext db) => _db = db;
@@ -70,7 +71,7 @@ public class RecommendationService : IRecommendationService
         var w = hasLocation ? WithLocation : WithoutLocation;
         var maxBookings = Math.Max(1, rooms.Max(r => r.BookingCount));
 
-        return rooms
+        var scored = rooms
             .Select(r =>
             {
                 double? distanceKm = hasLocation && r.Lat is not null && r.Lng is not null && (r.Lat != 0 || r.Lng != 0)
@@ -95,15 +96,30 @@ public class RecommendationService : IRecommendationService
                     Reason = BuildReason(distanceKm, r.AverageRating, r.BookingCount, maxBookings, historyScore),
                 };
             })
+            .ToList();
+        var take = Math.Clamp(limit, 1, 20);
+
+        if (hasLocation)
+        {
+            // "Gợi ý gần tôi": chỉ lấy phòng trong bán kính NearbyKm (xếp theo điểm); không có phòng nào
+            // trong bán kính thì đưa các phòng gần nhất lên trước, không trộn phòng ở tỉnh xa vào giữa.
+            var nearby = scored.Where(r => r.DistanceKm is <= NearbyKm).ToList();
+            if (nearby.Count > 0)
+                return nearby.OrderByDescending(r => r.Score).ThenBy(r => r.DistanceKm).Take(take).ToList();
+            return scored.OrderBy(r => r.DistanceKm ?? double.MaxValue).ThenByDescending(r => r.Score).Take(take).ToList();
+        }
+
+        return scored
             .OrderByDescending(r => r.Score)
             .ThenBy(r => r.RoomId)
-            .Take(Math.Clamp(limit, 1, 20))
+            .Take(take)
             .ToList();
     }
 
     private static string BuildReason(double? distanceKm, double? rating, int bookings, int maxBookings, double historyScore)
     {
-        if (distanceKm is < 30) return $"Cách bạn {distanceKm:0.#} km";
+        if (distanceKm is double km)
+            return $"Cách bạn {km.ToString(km < 10 ? "0.#" : "0", System.Globalization.CultureInfo.GetCultureInfo("vi-VN"))} km";
         if (historyScore >= 0.7) return "Gần nơi bạn từng ở";
         if (rating is >= 4.5) return $"Đánh giá {rating:0.0}/5";
         if (bookings > 0 && bookings == maxBookings) return "Được đặt nhiều nhất";
