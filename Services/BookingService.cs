@@ -17,7 +17,12 @@ public interface IBookingService
     Task<List<BookingResponse>> GetAllBookingsAsync();
     Task<BookingResponse?> GetBookingByIdAsync(int bookingId);
     Task<BookingAccessInfo?> GetAccessInfoAsync(int bookingId);
-    Task<BookingResponse?> ConfirmBookingAsync(int bookingId);
+    /// <summary>
+    /// Xác nhận đơn sau khi SePay báo đã nhận đủ tiền (webhook hoặc API giao dịch). Đây là đường DUY NHẤT
+    /// đưa đơn sang "đã xác nhận": chủ nhà/admin không xác nhận tay được, vì chủ nhà chỉ được cộng doanh thu
+    /// (rút được) cho đơn khách đã thật sự trả tiền. Trả về null nếu đơn không còn chờ hoặc tiền chưa đủ.
+    /// </summary>
+    Task<BookingResponse?> ConfirmPaidBookingAsync(int bookingId, decimal amountPaid, string source, string? reference);
     Task<(BookingResponse? booking, string? error)> CheckInAsync(int bookingId);
     Task<(BookingResponse? booking, string? error)> CompleteAsync(int bookingId);
     Task<BookingResponse?> CancelBookingAsync(int bookingId, string? reason = null);
@@ -45,7 +50,6 @@ public class BookingService : IBookingService
     private readonly INotificationService _notifications;
     private readonly IAuditService _audit;
     private readonly ISystemSettings _settings;
-    private const decimal DEPOSIT_RATE = 0.30m;
     public const string ExpireAction = "BOOKING_EXPIRE";
 
     public BookingService(AppDbContext db, IHttpClientFactory httpClientFactory, IConfiguration config,
@@ -135,10 +139,9 @@ public class BookingService : IBookingService
         // Thuật toán 4.3: Tính tổng tiền (tiền phòng có giá cuối tuần + phí dịch vụ + thuế)
         var quote = Pricing.Quote(room, req.CheckIn, req.CheckOut, settings);
 
-        // Thuật toán 4.4: Tính tiền cọc
-        decimal? deposit = req.IsDeposit
-            ? Math.Round(quote.Total * DEPOSIT_RATE, 2)
-            : quote.Total;
+        // Khách luôn trả đủ qua StayMaster (không có đặt cọc): chủ nhà được cộng tổng tiền trừ phí dịch vụ khi trả phòng,
+        // nên số tiền hệ thống thu phải bằng tổng tiền. req.IsDeposit bị bỏ qua.
+        decimal? deposit = quote.Total;
 
         var booking = new Booking
         {
@@ -193,15 +196,19 @@ public class BookingService : IBookingService
             .FirstOrDefaultAsync();
     }
 
-    public async Task<BookingResponse?> ConfirmBookingAsync(int bookingId)
+    public async Task<BookingResponse?> ConfirmPaidBookingAsync(int bookingId, decimal amountPaid, string source, string? reference)
     {
         var booking = await _db.Bookings.FirstOrDefaultAsync(b => b.Id == bookingId);
         if (booking is null || !BookingStatus.Is(booking.Status, BookingStatus.Pending)) return null;
+        if (amountPaid < (booking.Deposit ?? booking.TotalPrice)) return null;
 
+        var now = DateTime.Now;
         booking.Status = BookingStatus.Confirmed;
-        booking.UpdatedAt = DateTime.Now;
+        booking.UpdatedAt = now;
+        _db.Payments.Add(NewSePayPayment(bookingId, amountPaid, now));
         await _db.SaveChangesAsync();
-        await _audit.LogAsync("BOOKING_CONFIRM", "dat_phong", bookingId, new { status = BookingStatus.Pending }, new { status = booking.Status });
+        await _audit.LogAsync("BOOKING_CONFIRM", "dat_phong", bookingId, new { status = BookingStatus.Pending },
+            new { status = booking.Status, paid = amountPaid, source, reference });
 
         _logger.LogInformation("Booking {BookingId} confirmed", bookingId);
         await _notifications.NotifyBookingAsync(bookingId, BookingEvent.Confirmed);
@@ -338,6 +345,7 @@ public class BookingService : IBookingService
             {
                 booking.Status = BookingStatus.Confirmed;
                 booking.UpdatedAt = DateTime.Now;
+                _db.Payments.Add(NewSePayPayment(bookingId, amount, DateTime.Now));
                 await _db.SaveChangesAsync();
                 await _audit.LogAsync("BOOKING_REINSTATE", "dat_phong", bookingId, new { status }, new { status = booking.Status, amount });
                 await _notifications.NotifyBookingAsync(bookingId, BookingEvent.Confirmed);
@@ -364,6 +372,7 @@ public class BookingService : IBookingService
         if (string.IsNullOrEmpty(apiKey)) return await GetBookingByIdAsync(bookingId);
 
         var amountDue = booking.Deposit ?? booking.TotalPrice;
+        var account = _config["SePay:AccountNumber"]?.Trim();
 
         using var client = _httpClientFactory.CreateClient();
         client.Timeout = TimeSpan.FromSeconds(10);
@@ -385,12 +394,17 @@ public class BookingService : IBookingService
                 foreach (var tx in transactions.EnumerateArray())
                 {
                     var content = tx.TryGetProperty("transaction_content", out var contentEl) ? contentEl.GetString() ?? "" : "";
-                    var amountIn = tx.TryGetProperty("amount_in", out var amountEl) ? amountEl.GetDecimal() : 0;
+                    var amountIn = tx.TryGetProperty("amount_in", out var amountEl) ? ReadDecimal(amountEl) : 0;
+                    var txAccount = tx.TryGetProperty("account_number", out var accEl) ? accEl.GetString()?.Trim() : null;
+                    var txId = tx.TryGetProperty("id", out var idEl) ? idEl.ToString() : null;
+
+                    // Chỉ tính tiền vào đúng tài khoản nhận của StayMaster (cùng tài khoản SePay có thể có tài khoản khác)
+                    if (!string.IsNullOrEmpty(account) && txAccount != account) continue;
 
                     if (MatchesBooking(content, bookingId) && amountIn >= amountDue)
                     {
                         _logger.LogInformation("SePay sync: payment {Amount} found for booking {BookingId}", amountIn, bookingId);
-                        return await ConfirmBookingAsync(bookingId);
+                        return await ConfirmPaidBookingAsync(bookingId, amountIn, "sepay-api", txId) ?? await GetBookingByIdAsync(bookingId);
                     }
                 }
             }
@@ -402,6 +416,22 @@ public class BookingService : IBookingService
 
         return await GetBookingByIdAsync(bookingId);
     }
+
+    private static Payment NewSePayPayment(int bookingId, decimal amount, DateTime paidAt) => new()
+    {
+        BookingId = bookingId,
+        PaymentType = "full",
+        Amount = amount,
+        Method = "sepay",
+        Status = "paid",
+        PaidAt = paidAt,
+        CreatedAt = paidAt,
+    };
+
+    /// <summary>SePay trả số tiền dạng số hoặc chuỗi ("1265000.00")</summary>
+    private static decimal ReadDecimal(System.Text.Json.JsonElement el) =>
+        el.ValueKind == System.Text.Json.JsonValueKind.Number ? el.GetDecimal()
+        : decimal.TryParse(el.GetString(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0;
 
     /// <summary>Nội dung chuyển khoản có đúng mã "BK{id}" (không nhầm BK12 với BK123).</summary>
     public static bool MatchesBooking(string content, int bookingId) =>

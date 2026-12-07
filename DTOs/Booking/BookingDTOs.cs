@@ -9,7 +9,8 @@ public class CreateBookingRequest
     [Required] public DateTime CheckOut { get; set; }
     public int GuestCount { get; set; } = 1;
     public string? Note { get; set; }
-    public bool IsDeposit { get; set; } = true; // true = cọc 30%, false = full
+    /// <summary>Không còn dùng: khách luôn trả đủ. Giữ để client cũ gửi lên không lỗi.</summary>
+    public bool IsDeposit { get; set; }
 }
 
 public class BookingResponse

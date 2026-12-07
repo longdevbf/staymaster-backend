@@ -148,27 +148,44 @@ def main():
     expect("other customer cannot read booking", api, "GET", f"/bookings/{bid}", {403}, other_token)
     expect("other customer cannot cancel", api, "PUT", f"/bookings/{bid}/cancel", {403}, other_token)
     expect("customer cannot confirm own booking", api, "PUT", f"/bookings/{bid}/confirm", {403}, cust_token)
+    # Không ai xác nhận tay được đơn chưa có tiền (trước đây chủ nhà xác nhận → check-in → check-out → số dư rút được tăng)
+    expect("partner cannot confirm an unpaid booking", api, "PUT", f"/bookings/{bid}/confirm", {409}, partner_token)
+    expect("admin cannot confirm an unpaid booking", api, "PUT", f"/bookings/{bid}/confirm", {409}, admin_token)
+    status, still = call(api, "GET", f"/bookings/{bid}", cust_token)
+    check("unpaid booking stays pending after confirm attempts", still.get("status") == "pending", still)
+    expect("partner cannot check in an unpaid booking", api, "PUT", f"/bookings/{bid}/checkin", {400}, partner_token)
     expect("owner cancels pending booking", api, "PUT", f"/bookings/{bid}/cancel", {200}, cust_token)
 
+    print("== Deposit option ignored (guest always pays in full)")
+    status, dep = expect("booking asking for a deposit", api, "POST", "/bookings", {200}, cust_token,
+                         {"roomId": room_id, "checkIn": d1, "checkOut": d2, "guestCount": 1, "isDeposit": True})
+    check("amount due is the full total", dep.get("deposit") == dep.get("totalPrice"), dep)
+    expect("cancel the deposit test booking", api, "PUT", f"/bookings/{dep['id']}/cancel", {200}, cust_token)
+
     print("== SePay webhook")
+    status, bank = expect("bank info", api, "GET", "/payment/bank-info", {200})
+    acct = (bank or {}).get("accountNumber")
     # Nhận phòng hôm nay để thử được check-in (chỉ cho phép từ ngày nhận phòng)
     t0 = date.today().isoformat()
     t2 = (date.today() + timedelta(days=2)).isoformat()
     status, early = expect("customer books a future stay", api, "POST", "/bookings", {200}, cust_token,
                            {"roomId": room_id, "checkIn": d1, "checkOut": d2, "guestCount": 1, "isDeposit": False})
     auth = {"Authorization": f"Apikey {a.webhook_key}"}
-    call(api, "POST", "/payment/sepay-webhook", body={"transferType": "in", "content": f"BK{early['id']}", "transferAmount": early["deposit"]}, headers=auth)
+    call(api, "POST", "/payment/sepay-webhook", body={"transferType": "in", "accountNumber": acct, "content": f"BK{early['id']}", "transferAmount": early["deposit"]}, headers=auth)
     status, err = expect("check-in before the check-in date refused", api, "PUT", f"/bookings/{early['id']}/checkin", {400}, partner_token)
     check("check-in refusal explains the date", "Chưa đến ngày nhận phòng" in (err or {}).get("message", ""), err)
     status, bk2 = expect("customer books again", api, "POST", "/bookings", {200}, cust_token,
                          {"roomId": room_id, "checkIn": t0, "checkOut": t2, "guestCount": 1, "isDeposit": False})
     bid2, due = bk2["id"], bk2["deposit"]
-    hook = {"transferType": "in", "content": f"thanh toan BK{bid2}", "transferAmount": due - 1000}
+    hook = {"transferType": "in", "accountNumber": acct, "content": f"thanh toan BK{bid2}", "transferAmount": due - 1000}
     expect("webhook without key refused", api, "POST", "/payment/sepay-webhook", {401}, body=hook)
     call(api, "POST", "/payment/sepay-webhook", body=hook, headers=auth)
     status, after = call(api, "GET", f"/bookings/{bid2}", cust_token)
     check("underpaid transfer does not confirm", after.get("status") == "pending", after)
     hook["transferAmount"] = due
+    call(api, "POST", "/payment/sepay-webhook", body={**hook, "accountNumber": "9999999999"}, headers=auth)
+    status, after = call(api, "GET", f"/bookings/{bid2}", cust_token)
+    check("transfer into another account does not confirm", after.get("status") == "pending", after)
     call(api, "POST", "/payment/sepay-webhook", body=hook, headers=auth)
     status, after = call(api, "GET", f"/bookings/{bid2}", cust_token)
     check("full transfer confirms booking", after.get("status") == "confirmed", after)

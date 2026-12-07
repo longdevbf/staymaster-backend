@@ -68,6 +68,14 @@ public class PaymentController : ControllerBase
         if (!string.Equals(request.transferType, "in", StringComparison.OrdinalIgnoreCase) && request.transferType is not null)
             return Ok(new { message = "Ignored outgoing transfer" });
 
+        // Chỉ tính tiền vào đúng tài khoản nhận của StayMaster (cùng tài khoản SePay có thể gắn tài khoản khác)
+        var account = _config["SePay:AccountNumber"]?.Trim();
+        if (!string.IsNullOrEmpty(account) && request.accountNumber?.Trim() != account)
+        {
+            _logger.LogWarning("SePay webhook for another account ignored: {Account}", request.accountNumber);
+            return Ok(new { message = "Ignored transfer to another account" });
+        }
+
         // 2. Lấy mã đơn từ nội dung chuyển khoản (BK123)
         var match = BookingIdRegex.Match(request.BookingContent);
         if (!match.Success || !int.TryParse(match.Groups[1].Value, out var bookingId))
@@ -90,7 +98,8 @@ public class PaymentController : ControllerBase
             return Ok(new { message = "Amount is less than the amount due" });
         }
 
-        var result = await _bookingService.ConfirmBookingAsync(bookingId);
+        var result = await _bookingService.ConfirmPaidBookingAsync(bookingId, request.AmountIn, "sepay-webhook",
+            request.referenceNumber ?? request.id?.ToString());
         if (result == null)
             return Ok(new { message = "Booking could not be confirmed" });
 

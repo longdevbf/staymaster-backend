@@ -105,17 +105,25 @@ public class BookingController : ControllerBase
     }
 
     // PUT /api/bookings/{id}/confirm  (đối tác sở hữu phòng, admin)
+    // Không xác nhận tay: chỉ đối soát lại với SePay. Đơn chuyển "đã xác nhận" khi SePay có khoản chuyển khoản
+    // BK{id} đủ tiền vào tài khoản nhận của StayMaster; chưa có tiền thì trả 409 và đơn vẫn chờ.
     [HttpPut("{id:int}/confirm")]
     public async Task<IActionResult> ConfirmBooking(int id)
     {
-        var (_, denied) = await AuthorizeBookingAsync(id, customer: false, partner: true);
+        var (info, denied) = await AuthorizeBookingAsync(id, customer: false, partner: true);
         if (denied is not null) return denied;
+        if (!BookingStatus.Is(info!.Status, BookingStatus.Pending))
+            return BadRequest(new { message = "Chỉ kiểm tra thanh toán cho đơn đang chờ" });
 
-        var result = await _bookingService.ConfirmBookingAsync(id);
-        if (result is null)
-            return BadRequest(new { message = "Chỉ xác nhận được đơn đang chờ duyệt" });
+        var booking = await _bookingService.SyncSePayPaymentAsync(id);
+        if (booking is not null && BookingStatus.Is(booking.Status, BookingStatus.Confirmed))
+            return Ok(booking);
 
-        return Ok(result);
+        return Conflict(new
+        {
+            message = $"Chưa nhận được khoản chuyển khoản BK{id} đủ {info.AmountDue:N0} đ. " +
+                      "Đơn tự xác nhận khi tiền về tài khoản StayMaster; không xác nhận tay được."
+        });
     }
 
     // PUT /api/bookings/{id}/cancel
