@@ -121,7 +121,7 @@ public class BookingController : ControllerBase
 
         return Conflict(new
         {
-            message = $"Chưa nhận được khoản chuyển khoản BK{id} đủ {info.AmountDue:N0} đ. " +
+            message = $"Chưa nhận được khoản chuyển khoản BK{id} đủ {Money.Vnd(info.AmountDue)}. " +
                       "Đơn tự xác nhận khi tiền về tài khoản StayMaster; không xác nhận tay được."
         });
     }

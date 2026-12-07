@@ -133,7 +133,7 @@ public class FinanceController : ControllerBase
 
         var (_, _, availableBalance) = await GetBalanceAsync(partnerId.Value);
         if (request.Amount > availableBalance)
-            return BadRequest(new { message = $"Số dư không đủ. Số dư khả dụng hiện tại là: {availableBalance:N0} VNĐ" });
+            return BadRequest(new { message = $"Số dư không đủ. Số dư khả dụng hiện tại là: {Money.Vnd(availableBalance)}" });
 
         var payout = new Payout
         {
@@ -153,7 +153,7 @@ public class FinanceController : ControllerBase
         await _audit.LogAsync("PAYOUT_REQUEST", "thanh_toan_doi_tac", payout.Id, null,
             new { payout.Amount, payout.BankName, payout.AccountNumber, availableBalance });
         var businessName = await _context.Partners.Where(p => p.Id == partnerId).Select(p => p.BusinessName).FirstOrDefaultAsync();
-        await _inApp.NotifyAdminsAsync($"Yêu cầu rút {payout.Amount:N0} đ",
+        await _inApp.NotifyAdminsAsync($"Yêu cầu rút {Money.Vnd(payout.Amount)}",
             $"{businessName ?? "Đối tác"} yêu cầu rút về {payout.BankName} {payout.AccountNumber}.", NotificationType.Payout, "/admin/finance");
         return Ok(payout);
     }
@@ -235,7 +235,7 @@ public class FinanceController : ControllerBase
         var partnerUserId = await _context.Partners.Where(p => p.Id == payout.PartnerId).Select(p => (int?)p.UserId).FirstOrDefaultAsync();
         if (partnerUserId is int uid)
             await _inApp.NotifyAsync(uid,
-                decision == "paid" ? $"Đã chuyển {payout.Amount:N0} đ cho bạn" : $"Yêu cầu rút {payout.Amount:N0} đ bị từ chối",
+                decision == "paid" ? $"Đã chuyển {Money.Vnd(payout.Amount)} cho bạn" : $"Yêu cầu rút {Money.Vnd(payout.Amount)} bị từ chối",
                 decision == "paid"
                     ? $"Về {payout.BankName} {payout.AccountNumber}{(string.IsNullOrWhiteSpace(payout.TransactionId) ? "" : $", mã GD {payout.TransactionId}")}."
                     : (string.IsNullOrWhiteSpace(payout.AdminNote) ? "Số tiền đã trả lại số dư khả dụng." : $"Lý do: {payout.AdminNote}"),
