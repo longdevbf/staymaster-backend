@@ -84,27 +84,35 @@ public class PaymentController : ControllerBase
             return Ok(new { message = "No booking ID found in content" });
         }
 
-        // 3. Kiểm tra số tiền trước khi xác nhận
+        // 3. Đối chiếu với đơn
         var info = await _bookingService.GetAccessInfoAsync(bookingId);
-        if (info is null || !BookingStatus.Is(info.Status, BookingStatus.Pending))
+        if (info is null)
         {
-            _logger.LogWarning("SePay webhook: booking {BookingId} not found or not pending", bookingId);
-            return Ok(new { message = "Booking not found or not pending" });
+            _logger.LogWarning("SePay webhook: booking {BookingId} not found", bookingId);
+            return Ok(new { message = "Booking not found" });
         }
 
-        if (request.AmountIn < info.AmountDue)
+        var reference = request.Reference ?? request.id?.ToString();
+        if (await _bookingService.IsPaymentProcessedAsync(bookingId, request.AmountIn, reference))
+            return Ok(new { message = "Payment already processed" });
+
+        if (BookingStatus.Is(info.Status, BookingStatus.Pending) && request.AmountIn >= info.AmountDue)
         {
-            _logger.LogWarning("SePay webhook: booking {BookingId} underpaid ({Paid} < {Due})", bookingId, request.AmountIn, info.AmountDue);
-            return Ok(new { message = "Amount is less than the amount due" });
+            var result = await _bookingService.ConfirmPaidBookingAsync(bookingId, request.AmountIn, "sepay-webhook", reference);
+            if (result is not null)
+            {
+                _logger.LogInformation("Booking {BookingId} confirmed via SePay webhook", bookingId);
+                return Ok(new { success = true, bookingId });
+            }
+            // Cùng lúc trang thanh toán vừa xác nhận đơn bằng chính khoản này
+            if (await _bookingService.IsPaymentProcessedAsync(bookingId, request.AmountIn, reference))
+                return Ok(new { message = "Payment already processed" });
         }
 
-        var result = await _bookingService.ConfirmPaidBookingAsync(bookingId, request.AmountIn, "sepay-webhook",
-            request.referenceNumber ?? request.id?.ToString());
-        if (result == null)
-            return Ok(new { message = "Booking could not be confirmed" });
-
-        _logger.LogInformation("Booking {BookingId} confirmed via SePay webhook", bookingId);
-        return Ok(new { success = true, bookingId });
+        // 4. Tiền về nhưng không xác nhận đơn được (trễ hạn, thiếu, trả lần hai): khôi phục đơn hoặc báo admin hoàn tiền
+        var outcome = await _bookingService.HandleUnsettledPaymentAsync(bookingId, request.AmountIn, reference);
+        _logger.LogWarning("SePay webhook: booking {BookingId}, {Amount}: {Outcome}", bookingId, request.AmountIn, outcome);
+        return Ok(new { message = outcome });
     }
 
     private static bool FixedTimeEquals(string a, string b) =>

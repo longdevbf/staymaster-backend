@@ -186,9 +186,22 @@ def main():
     call(api, "POST", "/payment/sepay-webhook", body={**hook, "accountNumber": "9999999999"}, headers=auth)
     status, after = call(api, "GET", f"/bookings/{bid2}", cust_token)
     check("transfer into another account does not confirm", after.get("status") == "pending", after)
-    call(api, "POST", "/payment/sepay-webhook", body=hook, headers=auth)
+    call(api, "POST", "/payment/sepay-webhook", body={**hook, "referenceCode": f"SMOKE-{bid2}-1"}, headers=auth)
     status, after = call(api, "GET", f"/bookings/{bid2}", cust_token)
     check("full transfer confirms booking", after.get("status") == "confirmed", after)
+
+    def refunds():
+        _, logs = call(api, "GET", f"/admin/audit-logs?action=PAYMENT_NEEDS_REFUND&pageSize=200", admin_token)
+        items = logs.get("items", logs) if isinstance(logs, dict) else logs
+        return [l for l in items if str(l.get("entityKey")) == str(bid2)]
+    # Lần chuyển thiếu ở trên (đơn đang chờ) phải được báo admin hoàn tiền
+    check("underpaid transfer reported for refund", len(refunds()) == 1, refunds())
+    status, dup = call(api, "POST", "/payment/sepay-webhook", body={**hook, "referenceCode": f"SMOKE-{bid2}-1"}, headers=auth)
+    check("same transfer reported twice is ignored", "already processed" in (dup or {}).get("message", ""), dup)
+    call(api, "POST", "/payment/sepay-webhook", body={**hook, "transferAmount": 50000, "referenceCode": f"SMOKE-{bid2}-2"}, headers=auth)
+    check("extra transfer for a paid booking reported for refund", len(refunds()) == 2, refunds())
+    status, after = call(api, "GET", f"/bookings/{bid2}", cust_token)
+    check("booking still confirmed after extra transfers", after.get("status") == "confirmed", after)
     expect("customer cannot cancel confirmed booking", api, "PUT", f"/bookings/{bid2}/cancel", {400}, cust_token)
     expect("partner checks in", api, "PUT", f"/bookings/{bid2}/checkin", {200}, partner_token)
     expect("partner checks out", api, "PUT", f"/bookings/{bid2}/complete", {200}, partner_token)

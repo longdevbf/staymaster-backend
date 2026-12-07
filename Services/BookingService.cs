@@ -32,8 +32,17 @@ public interface IBookingService
     Task<List<OccupancyRateResponse>> GetOccupancyRatesAsync(DateTime from, DateTime to);
     /// <summary>Huỷ các đơn chưa thanh toán đã quá thời gian giữ phòng. Trả về số đơn đã huỷ.</summary>
     Task<int> ExpireUnpaidAsync(CancellationToken ct = default);
-    /// <summary>Tiền về cho đơn không còn chờ thanh toán (ví dụ đã tự huỷ vì quá hạn).</summary>
-    Task<string> HandlePaymentForInactiveBookingAsync(int bookingId, decimal amount);
+    /// <summary>
+    /// Tiền SePay báo về cho BK{id} nhưng không dùng để xác nhận đơn được: đơn đã tự huỷ vì quá hạn (khôi phục nếu
+    /// phòng còn trống và đủ tiền), khách chuyển thiếu, hoặc trả thêm cho đơn đã thanh toán. Không khôi phục được thì
+    /// ghi PAYMENT_NEEDS_REFUND và báo admin hoàn tiền.
+    /// </summary>
+    Task<string> HandleUnsettledPaymentAsync(int bookingId, decimal amount, string? reference);
+    /// <summary>
+    /// Khoản tiền này đã được xử lý cho đơn chưa. SePay có thể báo một khoản hai lần (trang thanh toán hỏi API, rồi
+    /// webhook): cùng số tham chiếu ngân hàng, hoặc đơn đã có khoản thanh toán SePay đúng số tiền này.
+    /// </summary>
+    Task<bool> IsPaymentProcessedAsync(int bookingId, decimal amount, string? reference);
     Task<(PriceQuote? quote, string? error)> QuoteAsync(int roomId, DateTime checkIn, DateTime checkOut);
     /// <summary>Các khoảng ngày phòng đã có người đặt hoặc bị chặn (để làm mờ trên lịch)</summary>
     Task<List<BookedRange>> GetBookedRangesAsync(int roomId);
@@ -323,7 +332,21 @@ public class BookingService : IBookingService
         return expired.Count;
     }
 
-    public async Task<string> HandlePaymentForInactiveBookingAsync(int bookingId, decimal amount)
+    public async Task<bool> IsPaymentProcessedAsync(int bookingId, decimal amount, string? reference)
+    {
+        if (!string.IsNullOrEmpty(reference))
+        {
+            var key = bookingId.ToString();
+            var marker = $"\"reference\":\"{reference}\"";
+            if (await _db.AuditLogs.AnyAsync(l => l.EntityKey == key && l.NewData != null && l.NewData.Contains(marker)))
+                return true;
+        }
+        // Không đối chiếu được bằng số tham chiếu: coi khoản cùng số tiền với khoản đã ghi là báo trùng
+        // (an toàn hơn báo hoàn tiền nhầm cho một khoản khách đã dùng để thanh toán).
+        return await _db.Payments.AnyAsync(p => p.BookingId == bookingId && p.Method == "sepay" && p.Status == "paid" && p.Amount == amount);
+    }
+
+    public async Task<string> HandleUnsettledPaymentAsync(int bookingId, decimal amount, string? reference)
     {
         var booking = await _db.Bookings.FirstOrDefaultAsync(b => b.Id == bookingId);
         if (booking is null) return "Booking not found";
@@ -347,16 +370,23 @@ public class BookingService : IBookingService
                 booking.UpdatedAt = DateTime.Now;
                 _db.Payments.Add(NewSePayPayment(bookingId, amount, DateTime.Now));
                 await _db.SaveChangesAsync();
-                await _audit.LogAsync("BOOKING_REINSTATE", "dat_phong", bookingId, new { status }, new { status = booking.Status, amount });
+                await _audit.LogAsync("BOOKING_REINSTATE", "dat_phong", bookingId, new { status }, new { status = booking.Status, amount, reference });
                 await _notifications.NotifyBookingAsync(bookingId, BookingEvent.Confirmed);
                 return "Late payment: booking reinstated and confirmed";
             }
         }
 
         // Không khôi phục được: báo admin để hoàn tiền thủ công
-        await _audit.LogAsync("PAYMENT_NEEDS_REFUND", "dat_phong", bookingId, null, new { status, amount });
-        await _notifications.NotifyPaymentNeedsRefundAsync(bookingId, amount);
-        return "Payment recorded for an inactive booking; admin notified for refund";
+        var due = booking.Deposit ?? booking.TotalPrice;
+        var reason = status switch
+        {
+            BookingStatus.Pending => $"chuyển thiếu, đơn cần {Money.Vnd(due)}",
+            BookingStatus.Cancelled => "đơn đã huỷ",
+            _ => "đơn đã được thanh toán trước đó",
+        };
+        await _audit.LogAsync("PAYMENT_NEEDS_REFUND", "dat_phong", bookingId, null, new { status, amount, due, reason, reference });
+        await _notifications.NotifyPaymentNeedsRefundAsync(bookingId, amount, reason);
+        return $"Payment cannot settle the booking ({status}); admin notified for refund";
     }
 
     /// <summary>
@@ -396,7 +426,10 @@ public class BookingService : IBookingService
                     var content = tx.TryGetProperty("transaction_content", out var contentEl) ? contentEl.GetString() ?? "" : "";
                     var amountIn = tx.TryGetProperty("amount_in", out var amountEl) ? ReadDecimal(amountEl) : 0;
                     var txAccount = tx.TryGetProperty("account_number", out var accEl) ? accEl.GetString()?.Trim() : null;
-                    var txId = tx.TryGetProperty("id", out var idEl) ? idEl.ToString() : null;
+                    // Số tham chiếu ngân hàng: trùng với referenceCode trong webhook, để không xử lý một khoản hai lần
+                    var txRef = tx.TryGetProperty("reference_number", out var refEl) && refEl.ValueKind == System.Text.Json.JsonValueKind.String
+                        ? refEl.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(txRef)) txRef = tx.TryGetProperty("id", out var idEl) ? idEl.ToString() : null;
 
                     // Chỉ tính tiền vào đúng tài khoản nhận của StayMaster (cùng tài khoản SePay có thể có tài khoản khác)
                     if (!string.IsNullOrEmpty(account) && txAccount != account) continue;
@@ -404,7 +437,7 @@ public class BookingService : IBookingService
                     if (MatchesBooking(content, bookingId) && amountIn >= amountDue)
                     {
                         _logger.LogInformation("SePay sync: payment {Amount} found for booking {BookingId}", amountIn, bookingId);
-                        return await ConfirmPaidBookingAsync(bookingId, amountIn, "sepay-api", txId) ?? await GetBookingByIdAsync(bookingId);
+                        return await ConfirmPaidBookingAsync(bookingId, amountIn, "sepay-api", txRef?.Trim()) ?? await GetBookingByIdAsync(bookingId);
                     }
                 }
             }

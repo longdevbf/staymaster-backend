@@ -16,7 +16,10 @@ public class SePayWebhookRequest
     public string? subAccount { get; set; }
     public string? bankCode { get; set; }
     public string? description { get; set; }
+    /// <summary>Số tham chiếu ngân hàng. SePay gửi tên "referenceCode"; giữ referenceNumber cho dữ liệu cũ.</summary>
+    public string? referenceCode { get; set; }
     public string? referenceNumber { get; set; }
+    public string? Reference => string.IsNullOrWhiteSpace(referenceCode) ? (string.IsNullOrWhiteSpace(referenceNumber) ? null : referenceNumber.Trim()) : referenceCode.Trim();
 
     // Helpers to support multiple versions/names
     [JsonIgnore]

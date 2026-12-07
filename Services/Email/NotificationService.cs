@@ -20,7 +20,7 @@ public interface INotificationService
 {
     Task NotifyBookingAsync(int bookingId, BookingEvent evt, string? reason = null);
     /// <summary>Tiền về cho đơn đã huỷ / không còn chờ: báo admin hoàn tiền thủ công</summary>
-    Task NotifyPaymentNeedsRefundAsync(int bookingId, decimal amount);
+    Task NotifyPaymentNeedsRefundAsync(int bookingId, decimal amount, string reason);
     void NotifyPasswordReset(string email, string fullName, string resetLink);
     void NotifyInboxAnswer(string email, string fullName, string question, string answer, string answeredBy);
     /// <summary>Báo chủ nhà (hoặc bộ phận hỗ trợ) có khách đang chờ trả lời.</summary>
@@ -162,17 +162,17 @@ public class NotificationService : INotificationService
         }
     }
 
-    public async Task NotifyPaymentNeedsRefundAsync(int bookingId, decimal amount)
+    public async Task NotifyPaymentNeedsRefundAsync(int bookingId, decimal amount, string reason)
     {
         await _inApp.NotifyAdminsAsync($"Cần hoàn tiền cho đơn #{bookingId}",
-            $"Nhận {Money(amount)} cho đơn đã huỷ hoặc không còn chờ thanh toán. Kiểm tra và hoàn tiền cho khách.",
+            $"Nhận {Money(amount)} với nội dung BK{bookingId} nhưng không xác nhận đơn được ({reason}). Kiểm tra và hoàn tiền cho khách.",
             NotificationType.Payout, $"/admin/bookings?id={bookingId}");
         var support = _config["App:SupportEmail"];
         if (!string.IsNullOrWhiteSpace(support))
         {
             var subject = $"Cần hoàn tiền cho đơn #{bookingId}";
             _queue.Enqueue(new EmailMessage(support, subject, Layout(subject,
-                $"<p>SePay báo đã nhận {Enc(Money(amount))} với nội dung BK{bookingId}, nhưng đơn không còn chờ thanh toán. Vui lòng kiểm tra và hoàn tiền cho khách.</p>")));
+                $"<p>SePay báo đã nhận {Enc(Money(amount))} với nội dung BK{bookingId}, nhưng không xác nhận đơn được ({Enc(reason)}). Vui lòng kiểm tra và hoàn tiền cho khách.</p>")));
         }
     }
 
