@@ -58,8 +58,10 @@ public class InvoiceService : IInvoiceService
                 RoomCode = x.Room.RoomCode,
                 RoomType = x.Room.RoomType,
                 PropertyName = x.Room.Property.Name,
-                PropertyAddress = x.Room.Property.DetailedAddress + ", " + x.Room.Property.Ward + ", " +
-                                  x.Room.Property.District + ", " + x.Room.Property.City,
+                AddrDetail = x.Room.Property.DetailedAddress,
+                AddrWard = x.Room.Property.Ward,
+                AddrDistrict = x.Room.Property.District,
+                AddrCity = x.Room.Property.City,
                 BusinessName = x.Room.Property.Partner != null ? x.Room.Property.Partner.BusinessName : null,
             })
             .FirstOrDefaultAsync();
@@ -132,7 +134,7 @@ public class InvoiceService : IInvoiceService
                             c.Item().Text(b.PropertyName);
                             if (!string.IsNullOrWhiteSpace(b.BusinessName) && b.BusinessName != b.PropertyName)
                                 c.Item().Text(b.BusinessName);
-                            c.Item().Text(b.PropertyAddress);
+                            c.Item().Text(RoomService.JoinAddress(b.AddrDetail, b.AddrWard, b.AddrDistrict, b.AddrCity));
                         });
                     });
 

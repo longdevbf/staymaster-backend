@@ -130,7 +130,8 @@ public class StatisticsController : ControllerBase
 
     /// <summary>
     /// Báo cáo doanh thu toàn hệ thống: theo tháng (12 tháng gần nhất) và theo cơ sở.
-    /// Doanh thu tính trên các đơn không bị huỷ.
+    /// Cùng cách tính với báo cáo của chủ nhà (PartnerToolsController.RevenueReport): chỉ đơn đã hoàn tất
+    /// (khách đã trả phòng), xếp theo tháng trả phòng; bảng cơ sở tính trong cùng khoảng tháng đã chọn.
     /// </summary>
     [HttpGet("revenue/report")]
     [Authorize(Roles = AppRoles.Admin)]
@@ -144,15 +145,16 @@ public class StatisticsController : ControllerBase
             {
                 b.TotalPrice,
                 b.Status,
-                Date = b.CreatedAt ?? b.CheckIn,
+                Date = b.CheckOut,
                 PropertyId = b.Room.PropertyId,
                 PropertyName = b.Room.Property.Name,
                 City = b.Room.Property.City,
             })
             .ToListAsync();
 
-        // Doanh thu chỉ tính đơn đã nhận tiền (đơn chờ thanh toán có thể tự huỷ sau 30 phút)
-        var active = bookings.Where(b => BookingStatus.IsPaid(b.Status)).ToList();
+        // Doanh thu ghi nhận khi khách trả phòng (đơn completed), giống báo cáo của chủ nhà
+        var active = bookings.Where(b => BookingStatus.Is(b.Status, BookingStatus.Completed)).ToList();
+        var inPeriod = active.Where(b => b.Date >= from).ToList();
 
         var monthly = Enumerable.Range(0, months)
             .Select(i => from.AddMonths(i))
@@ -164,7 +166,7 @@ public class StatisticsController : ControllerBase
             })
             .ToList();
 
-        var top = active
+        var top = inPeriod
             .GroupBy(b => new { b.PropertyId, b.PropertyName, b.City })
             .Select(g => new PropertyRevenueDto
             {

@@ -15,9 +15,11 @@ public class AuthController : ControllerBase
     private readonly IAuthService _authService;
     private readonly IAuditService _audit;
     private readonly EmailOptions _emailOptions;
+    private readonly LoginThrottle _throttle;
 
-    public AuthController(IAuthService authService, IAuditService audit, IOptions<EmailOptions> emailOptions)
+    public AuthController(IAuthService authService, IAuditService audit, IOptions<EmailOptions> emailOptions, LoginThrottle throttle)
     {
+        _throttle = throttle;
         _authService = authService;
         _audit = audit;
         _emailOptions = emailOptions.Value;
@@ -66,6 +68,21 @@ public class AuthController : ControllerBase
             return BadRequest(new { message = "Dữ liệu không hợp lệ" });
 
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
+        var identifier = req.Email.Trim();
+        if (_throttle.BlockedFor(identifier, ip) is { } blocked)
+        {
+            var (wait, byIp) = blocked;
+            var minutes = Math.Max(1, (int)Math.Ceiling(wait.TotalMinutes));
+            Response.Headers.RetryAfter = ((int)Math.Ceiling(wait.TotalSeconds)).ToString();
+            return StatusCode(StatusCodes.Status429TooManyRequests, new
+            {
+                message = byIp
+                    ? $"Có quá nhiều lần đăng nhập sai từ thiết bị này. Vui lòng thử lại sau {minutes} phút."
+                    : $"Bạn đã nhập sai mật khẩu {LoginThrottle.MaxFailures} lần. Vui lòng thử lại sau {minutes} phút.",
+                retryAfterSeconds = (int)Math.Ceiling(wait.TotalSeconds),
+            });
+        }
+
         AuthResponse? result;
         try
         {
@@ -79,9 +96,17 @@ public class AuthController : ControllerBase
         }
         if (result is null)
         {
-            await _audit.LogAsync("LOGIN_FAILED", "nguoi_dung", req.Email.Trim(), null, new { ip });
-            return Unauthorized(new { message = "Email/số điện thoại hoặc mật khẩu không đúng" });
+            var left = _throttle.RecordFailure(identifier, ip);
+            await _audit.LogAsync("LOGIN_FAILED", "nguoi_dung", identifier, null, new { ip, attemptsLeft = left });
+            var message = "Email/số điện thoại hoặc mật khẩu không đúng";
+            if (left == 0)
+                message += $". Bạn đã nhập sai {LoginThrottle.MaxFailures} lần, vui lòng thử lại sau {(int)LoginThrottle.Window.TotalMinutes} phút.";
+            else if (left <= 2)
+                message += $" (còn {left} lần thử trước khi bị tạm khoá {(int)LoginThrottle.Window.TotalMinutes} phút).";
+            return Unauthorized(new { message });
         }
+
+        _throttle.Reset(identifier, ip);
 
         await _audit.LogAsync("LOGIN", "nguoi_dung", result.User.Id, null, new { ip, role = result.User.Role }, result.User.Id);
         return Ok(result);

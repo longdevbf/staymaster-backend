@@ -89,6 +89,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         };
     });
 builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<LoginThrottle>();
 
 builder.Services.AddAuthorization();
 

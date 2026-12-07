@@ -142,6 +142,13 @@ def main():
     expect("admin can open unapproved room", api, "GET", f"/rooms/{room_id}", {200}, admin_token)
     expect("admin approves", api, "PUT", f"/rooms/{room_id}/approve", {200}, admin_token)
     expect("guest can open approved room", api, "GET", f"/rooms/{room_id}", {200})
+    for guests in (0, -3):
+        status, r = call(api, "POST", "/bookings", cust_token,
+                         {"roomId": room_id, "checkIn": d1, "checkOut": d2, "guestCount": guests, "isDeposit": False})
+        check(f"guestCount {guests} refused [{status}]", status == 400 and "Số khách không hợp lệ" in (r or {}).get("message", ""), r)
+    status, r = call(api, "POST", "/bookings", cust_token,
+                     {"roomId": room_id, "checkIn": d1, "checkOut": d2, "guestCount": 3, "isDeposit": False})
+    check(f"more guests than capacity refused [{status}]", status == 400 and "tối đa 2 khách" in (r or {}).get("message", ""), r)
 
     print("== Booking flow")
     status, bk = expect("customer books", api, "POST", "/bookings", {200}, cust_token,
@@ -233,6 +240,19 @@ def main():
         status, _ = call(api, "POST", "/auth/login", body={"email": variant, "password": creds["password"]})
         check(f"login with phone '{variant}' [{status}]", status == 200, status)
     expect("wrong password refused", api, "POST", "/auth/login", {401}, body={"email": local, "password": "nope123"})
+    status, _ = call(api, "POST", "/auth/login", body={"email": local, "password": creds["password"]})
+    check(f"right password resets the failure count [{status}]", status == 200, status)
+    print("== Login throttle (5 wrong passwords -> 15 minute block)")
+    _, _, victim = register(api, "customer")
+    last = None
+    for i in range(5):
+        status, last = call(api, "POST", "/auth/login", body={"email": victim["email"], "password": f"wrong{i}x"})
+        check(f"wrong password #{i + 1} [{status}]", status == 401, last)
+    check("5th failure says to wait 15 minutes", "thử lại sau 15 phút" in (last or {}).get("message", ""), last)
+    status, r = call(api, "POST", "/auth/login", body={"email": victim["email"], "password": victim["password"]})
+    check(f"6th attempt blocked even with the right password [{status}]", status == 429 and (r or {}).get("retryAfterSeconds", 0) > 0, r)
+    status, _ = call(api, "POST", "/auth/login", body={"email": local, "password": creds["password"]})
+    check(f"other account on the same device still logs in [{status}]", status == 200, status)
     tag = uuid.uuid4().hex[:6]
     status, dup = call(api, "POST", "/auth/register/customer", body={
         "fullName": "Dup phone", "email": f"smoke-dup-{tag}@example.test", "phone": "+84 " + local[1:4] + "." + local[4:], "password": "Smoke123!"})
@@ -409,6 +429,16 @@ def main():
     expect("admin to-do", api, "GET", "/admin/todo", {200}, admin_token)
     expect("admin booking search", api, "GET", f"/admin/bookings?search={bid2}", {200}, admin_token)
     expect("host revenue report", api, "GET", "/partner/revenue-report?months=6", {200}, partner_token)
+    _, host_rep = call(api, "GET", "/partner/revenue-report?months=12", partner_token)
+    _, admin_rep = call(api, "GET", "/statistics/revenue/report?months=12", admin_token)
+    mine = [p for p in (admin_rep or {}).get("topProperties", []) if p.get("propertyId") == room.get("propertyId")]
+    host_pair = ((host_rep or {}).get("totalBookings"), (host_rep or {}).get("totalGuestPaid"))
+    if mine or not host_pair[0]:
+        admin_pair = (mine[0].get("bookings"), mine[0].get("revenue")) if mine else (0, 0)
+        check("host and admin revenue agree for the host's property",
+              host_pair[0] == admin_pair[0] and abs(host_pair[1] - admin_pair[1]) < 1, {"host": host_pair, "admin": admin_pair})
+    else:
+        print("SKIP host/admin revenue comparison (host's property is outside the admin top 10)")
     expect("host calendar", api, "GET", f"/partner/calendar?from={t0}&days=14", {200}, partner_token)
     status, blk = expect("host blocks free dates", api, "POST", f"/rooms/{room_id}/blocks", {200}, partner_token,
                          {"from": (date.today() + timedelta(days=50)).isoformat(), "to": (date.today() + timedelta(days=52)).isoformat(), "reason": "Bảo trì"})

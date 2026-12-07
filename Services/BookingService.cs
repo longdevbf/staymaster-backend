@@ -125,7 +125,9 @@ public class BookingService : IBookingService
             return (null, "Phòng hiện không nhận đặt");
         if (room.Status == "maintenance")
             return (null, "Phòng đang bảo trì");
-        if (req.GuestCount < 1 || req.GuestCount > room.Capacity)
+        if (req.GuestCount < 1)
+            return (null, "Số khách không hợp lệ (ít nhất 1 khách)");
+        if (req.GuestCount > room.Capacity)
             return (null, $"Phòng chỉ nhận tối đa {room.Capacity} khách");
 
         var settings = await _settings.GetAsync();
@@ -549,8 +551,7 @@ public class BookingService : IBookingService
         {
             var b = x.Booking;
             var status = BookingStatus.Normalize(b.Status);
-            var address = string.Join(", ", new[] { x.PropertyAddress, x.Ward, x.District, x.City }
-                .Where(p => !string.IsNullOrWhiteSpace(p) && p != "Chưa cập nhật"));
+            var address = RoomService.JoinAddress(x.PropertyAddress, x.Ward, x.District, x.City);
             return new BookingResponse
             {
                 Id = b.Id,

@@ -33,6 +33,8 @@ public class RoomResponse
     /// <summary>Lý do admin từ chối (chỉ có khi bị từ chối)</summary>
     public string? RejectReason { get; set; }
     public int? PropertyReviewCount { get; set; }
+    /// <summary>Số đánh giá đang hiện của chính phòng này (null nếu chưa có).</summary>
+    public int? RoomReviewCount { get; set; }
     public string? CheckInTime { get; set; }
     public string? CheckOutTime { get; set; }
 }

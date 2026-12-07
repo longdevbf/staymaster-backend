@@ -72,7 +72,10 @@ public class NotificationService : INotificationService
                     CustomerEmail = x.User.Email,
                     RoomName = x.Room.Name,
                     PropertyName = x.Room.Property.Name,
-                    Address = x.Room.Property.DetailedAddress + ", " + x.Room.Property.City,
+                    AddrDetail = x.Room.Property.DetailedAddress,
+                    AddrWard = x.Room.Property.Ward,
+                    AddrDistrict = x.Room.Property.District,
+                    AddrCity = x.Room.Property.City,
                 })
                 .FirstOrDefaultAsync();
             if (b is null) return;
@@ -96,7 +99,7 @@ public class NotificationService : INotificationService
             {
                 ("Mã đơn", $"#{b.Id}"),
                 ("Phòng", $"{b.RoomName} — {b.PropertyName}"),
-                ("Địa chỉ", b.Address),
+                ("Địa chỉ", RoomService.JoinAddress(b.AddrDetail, b.AddrWard, b.AddrDistrict, b.AddrCity)),
                 ("Nhận phòng", b.CheckIn.ToString("dd/MM/yyyy")),
                 ("Trả phòng", b.CheckOut.ToString("dd/MM/yyyy")),
                 ("Số đêm", b.Nights.ToString()),

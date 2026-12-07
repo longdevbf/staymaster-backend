@@ -43,8 +43,8 @@ public class RoomService : IRoomService
             .Where(r => r.IsApproved == true && r.Status != "rejected" && r.Status != "deleted" && r.Status != "hidden")
             .OrderByDescending(r => r.CreatedAt)
             .ToListAsync();
-        
-        return list.Select(MapToResponse).ToList();
+
+        return await WithRoomRatingsAsync(list.Select(MapToResponse).ToList());
     }
 
     public async Task<List<RoomResponse>> GetAdminRoomsAsync()
@@ -57,7 +57,7 @@ public class RoomService : IRoomService
             .OrderByDescending(r => r.CreatedAt)
             .ToListAsync();
         
-        return list.Select(MapToResponse).ToList();
+        return await WithRoomRatingsAsync(list.Select(MapToResponse).ToList());
     }
 
     /// <param name="partnerId">Id người dùng (nguoi_dung.id) của đối tác.</param>
@@ -80,7 +80,7 @@ public class RoomService : IRoomService
             .OrderByDescending(r => r.CreatedAt)
             .ToListAsync();
 
-        return list.Select(MapToResponse).ToList();
+        return await WithRoomRatingsAsync(list.Select(MapToResponse).ToList());
     }
 
     public async Task<RoomResponse?> GetRoomByIdAsync(int id)
@@ -92,8 +92,8 @@ public class RoomService : IRoomService
             .FirstOrDefaultAsync(r => r.Id == id);
             
         if (room is null) return null;
-        
-        return MapToResponse(room);
+
+        return (await WithRoomRatingsAsync(new List<RoomResponse> { MapToResponse(room) }))[0];
     }
 
     public async Task<(RoomResponse? room, string? error)> CreateRoomAsync(CreateRoomRequest req)
@@ -315,6 +315,50 @@ public class RoomService : IRoomService
         return true;
     }
 
+    /// <summary>
+    /// Điểm trên thẻ phòng = điểm trung bình các đánh giá đang hiện của chính phòng đó (làm tròn 1 chữ số),
+    /// giống trang chi tiết phòng; phòng chưa có đánh giá thì giữ điểm của cơ sở.
+    /// </summary>
+    private async Task<List<RoomResponse>> WithRoomRatingsAsync(List<RoomResponse> rooms)
+    {
+        if (rooms.Count == 0) return rooms;
+        var ids = rooms.Select(r => r.Id).ToList();
+        var stats = await _db.Reviews
+            .Where(v => ids.Contains(v.RoomId) && !v.IsHidden)
+            .GroupBy(v => v.RoomId)
+            .Select(g => new { RoomId = g.Key, Average = g.Average(v => (double)v.Stars), Count = g.Count() })
+            .ToDictionaryAsync(x => x.RoomId);
+        foreach (var room in rooms)
+        {
+            if (stats.TryGetValue(room.Id, out var st) && st.Count > 0)
+            {
+                room.Rating = (decimal)Math.Round(st.Average, 1);
+                room.RoomReviewCount = st.Count;
+            }
+        }
+        return rooms;
+    }
+
+    /// <summary>
+    /// "12 Nguyễn Thái Học, Minh An" + phường "Minh An" + "Hội An" → "12 Nguyễn Thái Học, Minh An, Hội An":
+    /// bỏ phần trùng (so không dấu, không phân biệt hoa thường) và giá trị "Chưa cập nhật".
+    /// </summary>
+    public static string JoinAddress(params string?[] parts)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>();
+        foreach (var part in parts)
+        {
+            if (string.IsNullOrWhiteSpace(part)) continue;
+            foreach (var piece in part.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (piece == "Chưa cập nhật") continue;
+                if (seen.Add(RecommendationService.Normalize(piece))) result.Add(piece);
+            }
+        }
+        return string.Join(", ", result);
+    }
+
     private static RoomResponse MapToResponse(Room r) => new()
     {
         Id = r.Id,
@@ -336,8 +380,7 @@ public class RoomService : IRoomService
         // Lấy toàn bộ danh sách ảnh cho gallery
         ImageUrls = r.Images?.OrderByDescending(i => i.IsMainImage).Select(i => i.Url).ToList() ?? new List<string>(),
         PropertyLocation = r.Property?.City,
-        FullAddress = string.Join(", ", new[] { r.Property?.DetailedAddress, r.Property?.Ward, r.Property?.District, r.Property?.City }
-            .Where(p => !string.IsNullOrWhiteSpace(p) && p != "Chưa cập nhật")),
+        FullAddress = JoinAddress(r.Property?.DetailedAddress, r.Property?.Ward, r.Property?.District, r.Property?.City),
         PropertyName = r.Property?.Name,
         PropertyDescription = r.Property?.Description,
         Rating = r.Property?.AverageRating,
