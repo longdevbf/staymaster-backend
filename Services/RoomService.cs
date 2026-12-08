@@ -27,11 +27,13 @@ public class RoomService : IRoomService
 {
     private readonly AppDbContext _db;
     private readonly ILogger<RoomService> _logger;
+    private readonly ISystemSettings _settings;
 
-    public RoomService(AppDbContext db, ILogger<RoomService> logger)
+    public RoomService(AppDbContext db, ILogger<RoomService> logger, ISystemSettings settings)
     {
         _db = db;
         _logger = logger;
+        _settings = settings;
     }
 
     public async Task<List<RoomResponse>> GetAllRoomsAsync()
@@ -271,15 +273,27 @@ public class RoomService : IRoomService
         return true;
     }
 
-    /// <summary>Phòng đã có đơn (chưa huỷ) chồng lên khoảng ngày [checkIn, checkOut).</summary>
+    /// <summary>
+    /// Phòng không đặt được trong khoảng ngày [checkIn, checkOut): đã có đơn chồng lên (cùng quy tắc với lúc tạo đơn:
+    /// đơn chờ thanh toán quá hạn giữ phòng không tính) hoặc chủ nhà đã chặn ngày.
+    /// </summary>
     public async Task<List<int>> GetUnavailableRoomIdsAsync(DateTime checkIn, DateTime checkOut)
     {
-        return await _db.Bookings
+        var settings = await _settings.GetAsync();
+        var holdCutoff = DateTime.Now.AddMinutes(-settings.PaymentHoldMinutes);
+        var booked = await _db.Bookings
             .Where(b => b.Status != BookingStatus.Cancelled && b.Status != BookingStatus.CancelledVi &&
+                        !(b.Status == BookingStatus.Pending && b.CreatedAt < holdCutoff) &&
                         checkIn < b.CheckOut && checkOut > b.CheckIn)
             .Select(b => b.RoomId)
             .Distinct()
             .ToListAsync();
+        var blocked = await _db.RoomBlocks
+            .Where(b => checkIn < b.ToDate && checkOut > b.FromDate)
+            .Select(b => b.RoomId)
+            .Distinct()
+            .ToListAsync();
+        return booked.Union(blocked).OrderBy(id => id).ToList();
     }
 
     public async Task<bool> IsOwnedByPartnerUserAsync(int roomId, int userId)

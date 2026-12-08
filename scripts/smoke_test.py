@@ -446,7 +446,12 @@ def main():
     expect("booking on blocked dates refused", api, "POST", "/bookings", {400}, cust_token,
            {"roomId": room_id, "checkIn": (date.today() + timedelta(days=50)).isoformat(),
             "checkOut": (date.today() + timedelta(days=51)).isoformat(), "guestCount": 1, "isDeposit": False})
+    b_in, b_out = (date.today() + timedelta(days=50)).isoformat(), (date.today() + timedelta(days=51)).isoformat()
+    status, av = call(api, "GET", f"/rooms/availability?checkIn={b_in}&checkOut={b_out}")
+    check("availability search hides a room the host blocked", status == 200 and room_id in av.get("unavailableRoomIds", []), av)
     expect("host removes block", api, "DELETE", f"/rooms/{room_id}/blocks/{blk['id']}", {204}, partner_token)
+    status, av = call(api, "GET", f"/rooms/availability?checkIn={b_in}&checkOut={b_out}")
+    check("room is free again once the block is removed", status == 200 and room_id not in av.get("unavailableRoomIds", []), av)
     lock_token, lock_user, lock_body = register(api, "customer")
     expect("admin locks account", api, "PUT", f"/users/{lock_user['id']}/lock", {200}, admin_token, {"reason": "smoke"})
     expect("locked account cannot log in", api, "POST", "/auth/login", {403}, body={"email": lock_body["email"], "password": "Smoke123!"})
